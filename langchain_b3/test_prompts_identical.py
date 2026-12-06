@@ -18,6 +18,7 @@ from langchain_b3.models import DEFAULT_MODEL_CONFIG, DEFAULT_TEMPERATURE  # noq
 
 
 def test_prompts_and_helpers_identical() -> None:
+    assert b3_graph._B2_PROMPT_TEMPLATE == controllers._B2_PROMPT_TEMPLATE, "_B2_PROMPT_TEMPLATE mismatch"
     assert b3_graph._TRAFFIC_PROMPT == controllers._TRAFFIC_PROMPT, "_TRAFFIC_PROMPT mismatch"
     assert b3_graph._FLEET_PROMPT == controllers._FLEET_PROMPT, "_FLEET_PROMPT mismatch"
     assert b3_graph._COORDINATOR_PROMPT == controllers._COORDINATOR_PROMPT, "_COORDINATOR_PROMPT mismatch"

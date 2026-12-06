@@ -29,15 +29,80 @@ MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
 }
 
 
-def resolve_gemini_api_key(repo_root: str) -> str:
-    """Resolve Gemini API key from api_key.txt or environment variables."""
-    key_file = os.path.join(repo_root, "api_key.txt")
-    if os.path.exists(key_file):
-        with open(key_file, "r", encoding="utf-8") as f:
-            key = f.read().strip()
-        if key:
-            return key
-    return os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+KEY_SLOTS = ("shared", "KEY_1", "KEY_2", "KEY_3", "KEY_4")
+
+_SLOT_ENV_VARS: dict[str, tuple[str, ...]] = {
+    "shared": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    "KEY_1": ("GEMINI_KEY_1",),
+    "KEY_2": ("GEMINI_KEY_2",),
+    "KEY_3": ("GEMINI_KEY_3",),
+    "KEY_4": ("GEMINI_KEY_4",),
+}
+
+
+def _parse_dotenv_for_vars(dotenv_path: str, allowed_vars: set[str]) -> dict[str, str]:
+    """
+    Plain-Python .env parser that reads ONLY the explicitly requested variable names.
+    Ignores every other variable, strips surrounding quotes, skips comments,
+    and never overrides variables already set in os.environ.
+    """
+    found: dict[str, str] = {}
+    if not os.path.exists(dotenv_path):
+        return found
+
+    with open(dotenv_path, "r", encoding="utf-8") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            key, val = line.split("=", 1)
+            key = key.strip()
+            if key not in allowed_vars:
+                continue
+            val = val.strip()
+            if len(val) >= 2 and ((val[0] == val[-1] == '"') or (val[0] == val[-1] == "'")):
+                val = val[1:-1]
+            if val:
+                found[key] = val
+    return found
+
+
+def resolve_gemini_api_key(repo_root: str, key_slot: str = "shared") -> tuple[str, str | None]:
+    """
+    Resolve Gemini API key for ONE explicitly chosen slot without rotating keys.
+      - key_slot="shared" (default): uses GEMINI_API_KEY (or GOOGLE_API_KEY if only that is present),
+        plus api_key.txt fallback; ignores GEMINI_KEY_1..4.
+      - key_slot="KEY_1".."KEY_4": uses only GEMINI_KEY_1..GEMINI_KEY_4.
+    Never overrides variables already set in os.environ, and never logs or prints any key value.
+    Returns: (key_value, source_description_or_None)
+    """
+    if key_slot not in _SLOT_ENV_VARS:
+        raise ValueError(f"Unsupported key_slot {key_slot!r}; choose from {KEY_SLOTS}")
+
+    target_vars = _SLOT_ENV_VARS[key_slot]
+    for var in target_vars:
+        if os.environ.get(var):
+            return os.environ[var], f"{var} (env)"
+
+    dotenv_path = os.path.join(repo_root, ".env")
+    dotenv_vals = _parse_dotenv_for_vars(dotenv_path, set(target_vars))
+    for var in target_vars:
+        if var in dotenv_vals and var not in os.environ:
+            os.environ[var] = dotenv_vals[var]
+    for var in target_vars:
+        if os.environ.get(var):
+            return os.environ[var], f"{var} (.env)"
+
+    if key_slot == "shared":
+        key_file = os.path.join(repo_root, "api_key.txt")
+        if os.path.exists(key_file):
+            with open(key_file, "r", encoding="utf-8") as f:
+                key = f.read().strip()
+            if key:
+                return key, "api_key.txt"
+    return "", None
 
 
 def compute_cost_usd(model_name: str, input_tokens: int, output_tokens: int) -> float:

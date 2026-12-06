@@ -23,6 +23,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from controllers import (  # noqa: E402
+    _B2_PROMPT_TEMPLATE,
     _COORDINATOR_PROMPT,
     _FLEET_PROMPT,
     _TRAFFIC_PROMPT,
@@ -46,6 +47,40 @@ from langchain_b3.models import (  # noqa: E402
 )
 
 
+class DailyQuotaExceededError(RuntimeError):
+    """Raised immediately when an API response indicates daily quota exhaustion."""
+
+    def __init__(self, model_name: str, key_slot: str, detail: str) -> None:
+        self.model_name = model_name
+        self.key_slot = key_slot
+        self.detail = detail
+        super().__init__(f"Daily quota exhausted on slot={key_slot} model={model_name}: {detail}")
+
+
+def _is_daily_quota_error(err_text: str) -> bool:
+    low = err_text.lower()
+    daily_markers = (
+        "exhausted for the day",
+        "per_day",
+        "perday",
+        "requests_per_day",
+        "requestsperday",
+        "generaterequestsperday",
+        "daily quota",
+        "daily limit",
+        "quota exceeded for quota metric 'generate requests per day'",
+    )
+    if any(m in low for m in daily_markers):
+        return True
+    if "day" in low and ("quota" in low or "exhausted" in low or "limit" in low):
+        return True
+    return False
+
+
+def _is_rate_limit_429(err_text: str) -> bool:
+    return "429" in err_text or "RESOURCE_EXHAUSTED" in err_text
+
+
 class AgentCallMetrics(TypedDict):
     requested_model: str
     model_version: str
@@ -55,6 +90,9 @@ class AgentCallMetrics(TypedDict):
     thinking_tokens: int
     total_tokens: int
     cost_usd: float
+    retries: int
+    rate_limit_429s: int
+    error: str | None
 
 
 class B3GraphState(TypedDict):
@@ -64,6 +102,7 @@ class B3GraphState(TypedDict):
     G_disrupted: Any
     model_config: dict[str, str]
     api_key: str
+    key_slot: str
     call_delay: float
 
     # Intermediate agent outputs
@@ -112,12 +151,16 @@ def _call_langchain_gemini(
     api_key: str,
     prompt: str,
     max_retries: int = 3,
+    key_slot: str = "shared",
 ) -> tuple[str, AgentCallMetrics]:
     """
-    Executes a Gemini call via ChatGoogleGenerativeAI(max_retries=0, temperature=0.1)
-    with retry/backoff identical to controllers.py:_call_gemini.
+    Executes a Gemini call via ChatGoogleGenerativeAI(max_retries=0, temperature=0.1).
+    - Daily quota errors raise DailyQuotaExceededError immediately (no retry, no key switch).
+    - Per-minute 429 errors use the exact backoff timing from controllers.py:_call_gemini.
     """
     llm = build_chat_model(model_name=model_name, api_key=api_key, temperature=DEFAULT_TEMPERATURE)
+    last_error: str | None = None
+    rate_limit_429s = 0
 
     for attempt in range(max_retries):
         try:
@@ -136,14 +179,23 @@ def _call_langchain_gemini(
                 "thinking_tokens": usage["thinking_tokens"],
                 "total_tokens": usage["total_tokens"],
                 "cost_usd": cost,
+                "retries": attempt,
+                "rate_limit_429s": rate_limit_429s,
+                "error": None,
             }
             return text, metrics
         except Exception as e:
             err = str(e)
-            if "429" in err or "RESOURCE_EXHAUSTED" in err:
+            last_error = f"{type(e).__name__}: {err[:200]}"
+            if _is_daily_quota_error(err):
+                raise DailyQuotaExceededError(model_name, key_slot, last_error) from e
+            if _is_rate_limit_429(err):
+                rate_limit_429s += 1
+                print(f"    [429 retry {attempt + 1}/{max_retries}] slot={key_slot} model={model_name}: {last_error}")
                 wait_time = 15 * (attempt + 1)
                 time.sleep(wait_time)
             elif attempt < max_retries - 1:
+                print(f"    [retry {attempt + 1}/{max_retries}] slot={key_slot} model={model_name}: {last_error}")
                 time.sleep(3)
             else:
                 empty_metrics: AgentCallMetrics = {
@@ -155,6 +207,9 @@ def _call_langchain_gemini(
                     "thinking_tokens": 0,
                     "total_tokens": 0,
                     "cost_usd": 0.0,
+                    "retries": attempt + 1,
+                    "rate_limit_429s": rate_limit_429s,
+                    "error": last_error,
                 }
                 return "", empty_metrics
 
@@ -167,6 +222,9 @@ def _call_langchain_gemini(
         "thinking_tokens": 0,
         "total_tokens": 0,
         "cost_usd": 0.0,
+        "retries": max_retries,
+        "rate_limit_429s": rate_limit_429s,
+        "error": last_error,
     }
     return "", empty_metrics
 
@@ -182,7 +240,7 @@ def traffic_agent(state: B3GraphState) -> dict[str, Any]:
 
     alerts_text = "\n".join(f"• {a}" for a in scenario["text_alerts"]) or "None"
     p1 = _TRAFFIC_PROMPT.format(alerts=alerts_text)
-    t1_text, m1 = _call_langchain_gemini(model_name, state["api_key"], p1)
+    t1_text, m1 = _call_langchain_gemini(model_name, state["api_key"], p1, key_slot=state.get("key_slot", "shared"))
     if state["call_delay"] > 0:
         time.sleep(state["call_delay"])
 
@@ -232,7 +290,7 @@ def fleet_agent(state: B3GraphState) -> dict[str, Any]:
         for r in scenario["requests"]
     )
     p2 = _FLEET_PROMPT.format(vehicles=veh_text, requests=reqs_text)
-    t2_text, m2 = _call_langchain_gemini(model_name, state["api_key"], p2)
+    t2_text, m2 = _call_langchain_gemini(model_name, state["api_key"], p2, key_slot=state.get("key_slot", "shared"))
     if state["call_delay"] > 0:
         time.sleep(state["call_delay"])
 
@@ -279,7 +337,7 @@ def coordinator_agent(state: B3GraphState) -> dict[str, Any]:
         fleet_report=state["fleet_raw"],
         candidate_routes=state["candidate_text"],
     )
-    t4_text, m4 = _call_langchain_gemini(model_name, state["api_key"], p4)
+    t4_text, m4 = _call_langchain_gemini(model_name, state["api_key"], p4, key_slot=state.get("key_slot", "shared"))
 
     coord_data = _extract_json(t4_text) or {}
     assignments_raw = coord_data.get("assignments", [])
@@ -398,8 +456,9 @@ def controller_b3_langchain(
     G_original: Any,
     G_disrupted: Any = None,
     model_config: dict[str, str] | None = None,
-    call_delay: float = 2.0,
+    call_delay: float = 4.0,
     api_key: str | None = None,
+    key_slot: str = "shared",
 ) -> tuple[dict[str, Any], float, int, int, dict[str, Any]]:
     """
     Executes the LangGraph B3 multi-agent pipeline with per-agent model selection.
@@ -407,12 +466,16 @@ def controller_b3_langchain(
     Returns:
       (proposed_decision, total_latency_s, total_input_tokens, total_output_tokens, telemetry)
       where telemetry includes final_decision, pre_violations, post_violations,
-      per_agent_metrics (with model_version & thinking_tokens), and total_cost_usd.
+      per_agent_metrics (with model_version, thinking_tokens, retries, rate_limit_429s),
+      and total_cost_usd.
     """
     cfg = {**DEFAULT_MODEL_CONFIG, **(model_config or {})}
     if G_disrupted is None:
         G_disrupted, _ = apply_disruptions(G_original, scenario["disruptions"])
-    resolved_key = api_key or resolve_gemini_api_key(_REPO_ROOT)
+    if api_key:
+        resolved_key = api_key
+    else:
+        resolved_key, _ = resolve_gemini_api_key(_REPO_ROOT, key_slot=key_slot)
 
     init_state: B3GraphState = {
         "scenario": scenario,
@@ -420,6 +483,7 @@ def controller_b3_langchain(
         "G_disrupted": G_disrupted,
         "model_config": cfg,
         "api_key": resolved_key,
+        "key_slot": key_slot,
         "call_delay": call_delay,
         "traffic_raw": "",
         "closed_from_traffic": [],
@@ -460,3 +524,89 @@ def controller_b3_langchain(
         out["total_output_tokens"],
         telemetry,
     )
+
+
+def controller_b2_langchain_nothink(
+    scenario: dict[str, Any],
+    G_original: Any,
+    model_name: str = "gemini-2.5-flash",
+    api_key: str | None = None,
+    key_slot: str = "shared",
+) -> tuple[dict[str, Any], float, int, int, AgentCallMetrics]:
+    """
+    Single-LLM B2 control using identical _B2_PROMPT_TEMPLATE and _extract_json
+    from controllers.py, executed via LangChain with thinking_budget=0 and max_retries=0.
+    """
+    if api_key:
+        resolved_key = api_key
+    else:
+        resolved_key, _ = resolve_gemini_api_key(_REPO_ROOT, key_slot=key_slot)
+
+    alerts_text = "\n".join(f"• {a}" for a in scenario["text_alerts"]) or "None"
+    reqs_text = "\n".join(
+        f"• {r['id']}: {r['origin']} → {r['destination']} ({r['passengers']} passengers, Priority: {r['priority']})"
+        for r in scenario["requests"]
+    )
+    veh_text = "\n".join(
+        f"• {v['id']}: At {v['position']}, Battery {v['soc']}%, Seats {v['capacity']}, Status: {v['status']}"
+        for v in scenario["vehicles"]
+    )
+    node_nodes = list(G_original.nodes())
+    node_list = ", ".join(node_nodes[:20]) + ("..." if len(node_nodes) > 20 else "")
+
+    prompt = _B2_PROMPT_TEMPLATE.format(
+        node_count=len(node_nodes),
+        node_list=node_list,
+        alerts=alerts_text,
+        requests=reqs_text,
+        vehicles=veh_text,
+    )
+
+    raw_text, metrics = _call_langchain_gemini(model_name, resolved_key, prompt, key_slot=key_slot)
+    data = _extract_json(raw_text)
+
+    req_ids = {r["id"] for r in scenario["requests"]}
+    parsed_assignments: list[dict[str, Any]] = []
+    if data and "assignments" in data and isinstance(data["assignments"], list):
+        for item in data["assignments"]:
+            rid = item.get("request_id")
+            vid = item.get("vehicle_id")
+            route = item.get("route")
+            if rid in req_ids:
+                if vid and route and isinstance(route, list) and len(route) >= 2:
+                    tt = tool_route_travel_time(G_original, route)
+                    parsed_assignments.append({
+                        "request_id": rid,
+                        "vehicle_id": vid,
+                        "route": route,
+                        "estimated_time": tt,
+                        "status": "served",
+                    })
+                else:
+                    parsed_assignments.append({
+                        "request_id": rid,
+                        "vehicle_id": None,
+                        "route": None,
+                        "estimated_time": None,
+                        "status": "unserved",
+                    })
+
+    covered = {a["request_id"] for a in parsed_assignments}
+    for r in scenario["requests"]:
+        if r["id"] not in covered:
+            parsed_assignments.append({
+                "request_id": r["id"],
+                "vehicle_id": None,
+                "route": None,
+                "estimated_time": None,
+                "status": "unserved",
+                "reason": "llm_omitted",
+            })
+
+    decision = {
+        "scenario_id": scenario["scenario_id"],
+        "controller": "B2_SingleLLM_NoThink",
+        "assignments": parsed_assignments,
+        "raw_response": raw_text,
+    }
+    return decision, metrics["latency_s"], metrics["input_tokens"], metrics["output_tokens"], metrics
