@@ -1,5 +1,7 @@
+'use client';
+import { useState } from 'react';
 import { Microscope, Route, Battery, Siren, Shield, TrendingUp, CheckCircle2, XCircle, AlertTriangle, Info } from 'lucide-react';
-import { SCENARIOS, B1_RESULTS, B2_PROJECTED, B3_PROJECTED, VIOLATION_BREAKDOWN } from '@/lib/data';
+import { EXPLAINABILITY_CASES, ExplainabilityCase, VIOLATION_BREAKDOWN } from '@/lib/data';
 
 // ── Static explainability data derived from explainability.py logic ───────────
 // Source: build_decision_explanation() in explainability.py
@@ -52,50 +54,6 @@ const DIMENSION_META = [
   },
 ];
 
-// Representative worked example from L3 scenario, R1 request (B3 decision)
-const WORKED_EXAMPLE = {
-  requestId: 'R1',
-  vehicleId: 'V007',
-  origin: 'A0',
-  destination: 'D3',
-  passengers: 2,
-  priority: 'standard',
-  selectedRoute: ['A0','A1','B1','C1','C2','C3','D3'],
-  estimatedTimeMin: 13.0,
-  scenarioId: 'L3',
-  dimensions: {
-    incident_reasoning: {
-      naive_path: ['A0','A1','A2','B2','C2','C3','D3'],
-      naive_time_min: 11.4,
-      is_naive_path_blocked: true,
-      blocked_segments: [['A2','B2'], ['B2','C2']],
-      text_advisory: '"City alert: Utility works on North Avenue between A1 and B1. Eastbound lanes restricted until 18:00."',
-    },
-    energy_proof: {
-      initial_soc: 68,
-      needed_soc: 15.9,  // 13.0 min × 1.0% × 1.15 buffer
-      projected_post_trip_soc: 52.1,
-      verdict: 'VERIFIED_FEASIBLE',
-    },
-    triage_arbitration: {
-      priority_tier: 'STANDARD_COMMUTE (Weight = 1.0)',
-      justification: 'V007 (SoC: 68%) allocated to standard passenger R1 after fulfilling emergency reservations.',
-    },
-    detour_efficiency: {
-      chosen_time: 13.0,
-      naive_time: 11.4,
-      overhead: 1.6,
-      overhead_pct: '14.0%',
-    },
-    safety_audit: {
-      status: 'PASSED_UNCONDITIONAL',
-      topo: 'All 6 route edges confirmed open in disrupted graph',
-      capacity: 'Vehicle capacity 4 ≥ Passengers 2',
-      concurrency: 'V007 uniquely assigned — zero conflict',
-    },
-  },
-};
-
 // Per-controller audit summary table
 const CONTROLLER_AUDIT = [
   {
@@ -125,13 +83,21 @@ const CONTROLLER_AUDIT = [
 ];
 
 export default function ExplainabilityPage() {
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const activeCase: ExplainabilityCase = EXPLAINABILITY_CASES[selectedIdx] ?? EXPLAINABILITY_CASES[0];
+
+  const isRepaired = activeCase.safetyCertificate.status === 'INTERCEPTED_AND_REPAIRED';
+  const isEmergency = activeCase.triageArbitration.priorityTier === 'EMERGENCY_HOSPITAL';
+  const isLowReserve = activeCase.energyProof.projectedPostTripSoc < 5;
+  const overheadMin = Math.max(0, activeCase.detourEfficiency.chosenMinutes - activeCase.detourEfficiency.freeFlowMinutes);
+
   return (
     <div style={{ maxWidth: 1280, margin: '0 auto', padding: '40px 24px', display: 'flex', flexDirection: 'column', gap: 48 }}>
 
       {/* Header */}
       <div>
         <div className="section-label">Decision Audit</div>
-        <h1 style={{ fontSize: 28, fontWeight: 800, color: '#f1f5f9', marginBottom: 8 }}>Explainability & Causality</h1>
+        <h1 style={{ fontSize: 28, fontWeight: 800, color: '#f1f5f9', marginBottom: 8 }}>Explainability &amp; Causality</h1>
         <p style={{ color: '#64748b', fontSize: 14, maxWidth: 720, lineHeight: 1.6 }}>
           Every dispatch decision is decomposed into 5 human-auditable dimensions based on{' '}
           <code style={{ color: '#00d4ff', fontSize: 12 }}>explainability.py:build_decision_explanation()</code>.
@@ -165,61 +131,182 @@ export default function ExplainabilityPage() {
         </div>
       </section>
 
-      {/* Worked Example */}
+      {/* Real Audit Cases from EXPLAINABILITY_CASES */}
       <section>
-        <h2 style={{ fontSize: 18, fontWeight: 700, color: '#f1f5f9', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Info size={18} color="#8b5cf6" strokeWidth={2} />
-          Worked Example — Scenario L3, Request R1
-        </h2>
-        <p style={{ fontSize: 13, color: '#475569', marginBottom: 20 }}>
-          R1: A0 → D3, 2 passengers. Vehicle V007 assigned. Naive path blocked at B2↔C2 closure.
-        </p>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 16, marginBottom: 20 }}>
+          <div>
+            <h2 style={{ fontSize: 18, fontWeight: 700, color: '#f1f5f9', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Info size={18} color="#8b5cf6" strokeWidth={2} />
+              Dispatch Audit Trace — {activeCase.scenarioName}, Request {activeCase.requestId}
+            </h2>
+            <p style={{ fontSize: 13, color: '#64748b' }}>
+              {activeCase.requestId}: {activeCase.origin} → {activeCase.destination} · {activeCase.passengers} passenger{activeCase.passengers !== 1 ? 's' : ''} · Vehicle {activeCase.vehicleId}
+              {isRepaired ? ' (rerouted by the guard)' : ''}
+            </p>
+          </div>
+
+          {/* Case Selector */}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {EXPLAINABILITY_CASES.map((c, idx) => {
+              const active = idx === selectedIdx;
+              const repaired = c.safetyCertificate.status === 'INTERCEPTED_AND_REPAIRED';
+              const lowSoc = c.energyProof.projectedPostTripSoc < 5;
+              return (
+                <button
+                  key={c.id}
+                  id={`case-${c.id.toLowerCase()}`}
+                  onClick={() => setSelectedIdx(idx)}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: 10,
+                    border: active ? '1px solid rgba(0,212,255,0.45)' : '1px solid rgba(255,255,255,0.08)',
+                    background: active ? 'rgba(0,212,255,0.12)' : 'rgba(255,255,255,0.03)',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    fontFamily: 'Inter, sans-serif',
+                    transition: 'all 0.2s ease',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: active ? '#00d4ff' : '#e2e8f0' }}>
+                      {c.scenarioId} · {c.requestId}
+                    </span>
+                    {repaired && (
+                      <span style={{ fontSize: 9, fontWeight: 700, padding: '1px 6px', borderRadius: 999, background: 'rgba(245,158,11,0.16)', color: '#f59e0b' }}>
+                        REPAIRED
+                      </span>
+                    )}
+                    {lowSoc && (
+                      <span style={{ fontSize: 9, fontWeight: 700, padding: '1px 6px', borderRadius: 999, background: 'rgba(245,158,11,0.16)', color: '#f59e0b' }}>
+                        &lt;5% SoC
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 10, color: '#64748b' }}>
+                    {c.origin} → {c.destination} · {c.vehicleId}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
 
           {/* Dim 1: Incident */}
           <div className="glass-static" style={{ padding: '18px 22px', borderLeft: '3px solid #00d4ff' }}>
             <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#00d4ff', marginBottom: 8 }}>
-              1 · Incident & Closure Rationale
+              1 · Incident &amp; Closure Rationale
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, fontSize: 12, color: '#94a3b8' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: isRepaired ? 'repeat(3, 1fr)' : '1fr 1fr', gap: 16, fontSize: 12, color: '#94a3b8' }}>
               <div>
                 <div style={{ fontSize: 10, color: '#475569', marginBottom: 4 }}>NAIVE SHORTEST PATH (G_original)</div>
-                <code style={{ color: '#f43f5e' }}>A0 → A1 → A2 → B2 → C2 → C3 → D3</code>
-                <div style={{ marginTop: 4, color: '#f43f5e', fontSize: 11 }}>⚠ Blocked at: (A2↔B2), (B2↔C2)</div>
+                <code style={{ color: activeCase.incidentReasoning.blockedSegments.length > 0 ? '#f43f5e' : '#94a3b8' }}>
+                  {activeCase.incidentReasoning.naivePath.join(' → ')}
+                </code>
+                {activeCase.incidentReasoning.blockedSegments.length > 0 ? (
+                  <div style={{ marginTop: 4, color: '#f43f5e', fontSize: 11 }}>
+                    ⚠ Blocked segments: {activeCase.incidentReasoning.blockedSegments.map(([u, v]) => `(${u}↔${v})`).join(', ')}
+                  </div>
+                ) : (
+                  <div style={{ marginTop: 4, color: '#10b981', fontSize: 11 }}>
+                    ✓ Naive path unobstructed; routed to avoid text-alert corridor
+                  </div>
+                )}
               </div>
+
+              {isRepaired && (
+                <div>
+                  <div style={{ fontSize: 10, color: '#475569', marginBottom: 4 }}>PROPOSED B1 ROUTE (INTERCEPTED)</div>
+                  <code style={{ color: '#f59e0b' }}>{activeCase.proposedRoute.join(' → ')}</code>
+                  <div style={{ marginTop: 4, color: '#f59e0b', fontSize: 11 }}>
+                    ✕ Rejected by guard · Vehicle {activeCase.vehicleId} rerouted by the guard
+                  </div>
+                </div>
+              )}
+
               <div>
-                <div style={{ fontSize: 10, color: '#475569', marginBottom: 4 }}>SELECTED ROUTE (G_disrupted)</div>
-                <code style={{ color: '#10b981' }}>A0 → A1 → B1 → C1 → C2 → C3 → D3</code>
-                <div style={{ marginTop: 4, color: '#10b981', fontSize: 11 }}>✓ All edges open in disrupted graph</div>
+                <div style={{ fontSize: 10, color: '#475569', marginBottom: 4 }}>
+                  {isRepaired ? 'GUARD-REPAIRED ROUTE (G_disrupted)' : 'SELECTED ROUTE (G_disrupted)'}
+                </div>
+                <code style={{ color: '#10b981' }}>{activeCase.selectedRoute.join(' → ')}</code>
+                <div style={{ marginTop: 4, color: '#10b981', fontSize: 11 }}>
+                  ✓ All edges open in disrupted graph ({activeCase.detourEfficiency.chosenMinutes.toFixed(1)} min)
+                </div>
               </div>
             </div>
-            {WORKED_EXAMPLE.dimensions.incident_reasoning.text_advisory && (
+            {activeCase.incidentReasoning.linkedTextAlert && (
               <div style={{ marginTop: 10, padding: '8px 12px', borderRadius: 8, background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.2)', fontSize: 11, color: '#f59e0b', fontStyle: 'italic' }}>
-                📡 Text Advisory: {WORKED_EXAMPLE.dimensions.incident_reasoning.text_advisory}
+                📡 Linked Text Advisory: {activeCase.incidentReasoning.linkedTextAlert}
               </div>
             )}
           </div>
 
           {/* Dim 2: Energy */}
-          <div className="glass-static" style={{ padding: '18px 22px', borderLeft: '3px solid #10b981' }}>
-            <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#10b981', marginBottom: 12 }}>
-              2 · Energy & Range Feasibility Proof
+          <div
+            className="glass-static"
+            style={{
+              padding: '18px 22px',
+              borderLeft: `3px solid ${isLowReserve ? '#f59e0b' : '#10b981'}`,
+              ...(isLowReserve ? {
+                background: 'rgba(245,158,11,0.06)',
+                borderTop: '1px solid rgba(245,158,11,0.28)',
+                borderRight: '1px solid rgba(245,158,11,0.28)',
+                borderBottom: '1px solid rgba(245,158,11,0.28)',
+              } : {}),
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 12, flexWrap: 'wrap' }}>
+              <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: isLowReserve ? '#f59e0b' : '#10b981', display: 'flex', alignItems: 'center', gap: 6 }}>
+                {isLowReserve && <AlertTriangle size={13} color="#f59e0b" strokeWidth={2.5} />}
+                2 · Energy &amp; Range Feasibility Proof
+              </div>
+              {isLowReserve && (
+                <span style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 6,
+                  padding: '4px 10px', borderRadius: 999, fontSize: 11, fontWeight: 700,
+                  background: 'rgba(245,158,11,0.16)', color: '#f59e0b', border: '1px solid rgba(245,158,11,0.35)',
+                }}>
+                  <AlertTriangle size={12} color="#f59e0b" strokeWidth={2.5} />
+                  LOW RESERVE WARNING (&lt;5% post-trip SoC)
+                </span>
+              )}
             </div>
-            <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'center' }}>
               {[
-                { label: 'Initial SoC', value: `${WORKED_EXAMPLE.dimensions.energy_proof.initial_soc}%`, color: '#10b981' },
-                { label: 'Needed (13.0m × 1.0% × 1.15)', value: `${WORKED_EXAMPLE.dimensions.energy_proof.needed_soc}%`, color: '#f59e0b' },
-                { label: 'Post-trip Reserve', value: `${WORKED_EXAMPLE.dimensions.energy_proof.projected_post_trip_soc}%`, color: '#00d4ff' },
+                { label: 'Initial SoC', value: `${activeCase.energyProof.initialSoc}%`, color: '#10b981' },
+                { label: `Needed (${activeCase.detourEfficiency.chosenMinutes.toFixed(1)}m × 1.0% × 1.15)`, value: `${activeCase.energyProof.requiredSocWithBuffer}%`, color: '#f59e0b' },
+                { label: 'Post-trip Reserve', value: `${activeCase.energyProof.projectedPostTripSoc}%`, color: isLowReserve ? '#f59e0b' : '#00d4ff' },
               ].map(({ label, value, color }) => (
                 <div key={label}>
                   <div style={{ fontSize: 10, color: '#475569', marginBottom: 2 }}>{label}</div>
                   <div style={{ fontSize: 20, fontWeight: 800, color }}>{value}</div>
                 </div>
               ))}
-              <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, padding: '8px 16px', borderRadius: 999, background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.25)' }}>
-                <CheckCircle2 size={14} color="#10b981" strokeWidth={2.5} />
-                <span style={{ fontSize: 12, fontWeight: 700, color: '#10b981' }}>VERIFIED_FEASIBLE</span>
+              <div style={{
+                marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8,
+                padding: '8px 16px', borderRadius: 999,
+                background: activeCase.energyProof.verdict === 'VERIFIED_FEASIBLE'
+                  ? (isLowReserve ? 'rgba(245,158,11,0.12)' : 'rgba(16,185,129,0.1)')
+                  : 'rgba(244,63,94,0.12)',
+                border: activeCase.energyProof.verdict === 'VERIFIED_FEASIBLE'
+                  ? (isLowReserve ? '1px solid rgba(245,158,11,0.35)' : '1px solid rgba(16,185,129,0.25)')
+                  : '1px solid rgba(244,63,94,0.35)',
+              }}>
+                {activeCase.energyProof.verdict === 'VERIFIED_FEASIBLE'
+                  ? (isLowReserve
+                      ? <AlertTriangle size={14} color="#f59e0b" strokeWidth={2.5} />
+                      : <CheckCircle2 size={14} color="#10b981" strokeWidth={2.5} />)
+                  : <XCircle size={14} color="#f43f5e" strokeWidth={2.5} />
+                }
+                <span style={{
+                  fontSize: 12, fontWeight: 700,
+                  color: activeCase.energyProof.verdict === 'VERIFIED_FEASIBLE'
+                    ? (isLowReserve ? '#f59e0b' : '#10b981')
+                    : '#f43f5e',
+                }}>
+                  {activeCase.energyProof.verdict}
+                </span>
               </div>
             </div>
           </div>
@@ -227,14 +314,19 @@ export default function ExplainabilityPage() {
           {/* Dim 3: Triage */}
           <div className="glass-static" style={{ padding: '18px 22px', borderLeft: '3px solid #f59e0b' }}>
             <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#f59e0b', marginBottom: 8 }}>
-              3 · Priority Triage & Arbitration
+              3 · Priority Triage &amp; Arbitration
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-              <span style={{ padding: '4px 12px', borderRadius: 999, background: 'rgba(100,116,139,0.15)', fontSize: 11, fontWeight: 700, color: '#64748b' }}>
-                STANDARD_COMMUTE (Weight = 1.0)
+              <span style={{
+                padding: '4px 12px', borderRadius: 999, fontSize: 11, fontWeight: 700,
+                background: isEmergency ? 'rgba(244,63,94,0.16)' : 'rgba(100,116,139,0.15)',
+                color: isEmergency ? '#f43f5e' : '#94a3b8',
+                border: isEmergency ? '1px solid rgba(244,63,94,0.3)' : 'none',
+              }}>
+                {activeCase.triageArbitration.priorityTier} (Weight = {activeCase.triageArbitration.weight.toFixed(1)})
               </span>
-              <span style={{ fontSize: 12, color: '#94a3b8' }}>
-                {WORKED_EXAMPLE.dimensions.triage_arbitration.justification}
+              <span style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.5 }}>
+                {activeCase.triageArbitration.justification}
               </span>
             </div>
           </div>
@@ -247,15 +339,15 @@ export default function ExplainabilityPage() {
             <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'center' }}>
               <div>
                 <div style={{ fontSize: 10, color: '#475569' }}>Free-flow (naive)</div>
-                <div style={{ fontSize: 20, fontWeight: 800, color: '#94a3b8' }}>{WORKED_EXAMPLE.dimensions.detour_efficiency.naive_time} min</div>
+                <div style={{ fontSize: 20, fontWeight: 800, color: '#94a3b8' }}>{activeCase.detourEfficiency.freeFlowMinutes.toFixed(1)} min</div>
               </div>
               <div style={{ fontSize: 20, color: '#334155' }}>→</div>
               <div>
-                <div style={{ fontSize: 10, color: '#475569' }}>Chosen detour</div>
-                <div style={{ fontSize: 20, fontWeight: 800, color: '#8b5cf6' }}>{WORKED_EXAMPLE.dimensions.detour_efficiency.chosen_time} min</div>
+                <div style={{ fontSize: 10, color: '#475569' }}>Chosen route</div>
+                <div style={{ fontSize: 20, fontWeight: 800, color: '#8b5cf6' }}>{activeCase.detourEfficiency.chosenMinutes.toFixed(1)} min</div>
               </div>
               <div style={{ padding: '4px 12px', borderRadius: 999, background: 'rgba(139,92,246,0.1)', border: '1px solid rgba(139,92,246,0.25)', fontSize: 12, fontWeight: 700, color: '#8b5cf6' }}>
-                +{WORKED_EXAMPLE.dimensions.detour_efficiency.overhead} min overhead ({WORKED_EXAMPLE.dimensions.detour_efficiency.overhead_pct})
+                +{overheadMin.toFixed(1)} min overhead ({activeCase.detourEfficiency.overheadPercent.toFixed(1)}%)
               </div>
             </div>
           </div>
@@ -265,16 +357,44 @@ export default function ExplainabilityPage() {
             <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#f43f5e', marginBottom: 12 }}>
               5 · Deterministic Safety Guard Audit Certificate
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12, padding: '8px 14px', borderRadius: 10, background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.2)', width: 'fit-content' }}>
-              <Shield size={15} color="#10b981" strokeWidth={2.5} />
-              <span style={{ fontSize: 13, fontWeight: 700, color: '#10b981' }}>PASSED_UNCONDITIONAL</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+              <div style={{
+                display: 'flex', alignItems: 'center', gap: 10, padding: '8px 14px', borderRadius: 10, width: 'fit-content',
+                background: isRepaired ? 'rgba(245,158,11,0.1)' : 'rgba(16,185,129,0.08)',
+                border: isRepaired ? '1px solid rgba(245,158,11,0.3)' : '1px solid rgba(16,185,129,0.2)',
+              }}>
+                <Shield size={15} color={isRepaired ? '#f59e0b' : '#10b981'} strokeWidth={2.5} />
+                <span style={{ fontSize: 13, fontWeight: 700, color: isRepaired ? '#f59e0b' : '#10b981' }}>
+                  {activeCase.safetyCertificate.status}
+                </span>
+              </div>
+              {isRepaired && (
+                <span style={{
+                  fontSize: 11, fontWeight: 600, padding: '6px 12px', borderRadius: 999,
+                  background: 'rgba(0,212,255,0.08)', border: '1px solid rgba(0,212,255,0.2)', color: '#00d4ff',
+                }}>
+                  Vehicle {activeCase.vehicleId} kept — rerouted by the guard
+                </span>
+              )}
             </div>
+
+            {activeCase.safetyCertificate.violationIntercepted && (
+              <div style={{ marginBottom: 12, padding: '8px 12px', borderRadius: 8, background: 'rgba(244,63,94,0.08)', border: '1px solid rgba(244,63,94,0.2)', fontSize: 11, color: '#fda4af', lineHeight: 1.5 }}>
+                <strong>Intercepted Violation:</strong> {activeCase.safetyCertificate.violationIntercepted}
+              </div>
+            )}
+
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {[
-                ['Topological', WORKED_EXAMPLE.dimensions.safety_audit.topo],
-                ['SoC Feasibility', 'SoC 68% ≥ 15.9% required (route_min × 1.0% × 1.15)'],
-                ['Capacity', WORKED_EXAMPLE.dimensions.safety_audit.capacity],
-                ['Concurrency', WORKED_EXAMPLE.dimensions.safety_audit.concurrency],
+                [
+                  'Topological',
+                  isRepaired
+                    ? `B1 proposal intercepted; Vehicle ${activeCase.vehicleId} rerouted by the guard onto verified open edges`
+                    : `All ${activeCase.selectedRoute.length - 1} route edges confirmed open in disrupted graph`,
+                ],
+                ['SoC Feasibility', `SoC ${activeCase.energyProof.initialSoc}% ≥ ${activeCase.energyProof.requiredSocWithBuffer}% required (route_min × 1.0% × 1.15)`],
+                ['Capacity', activeCase.safetyCertificate.capacityCheck],
+                ['Concurrency', activeCase.safetyCertificate.concurrencyCheck],
               ].map(([label, detail]) => (
                 <div key={label} style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12 }}>
                   <CheckCircle2 size={13} color="#10b981" strokeWidth={2.5} style={{ flexShrink: 0 }} />

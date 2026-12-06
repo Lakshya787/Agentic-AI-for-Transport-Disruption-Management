@@ -7,9 +7,9 @@ const NAV = [
   { href: '/',                label: 'Home',          Icon: Home,       id: 'nav-home'          },
   { href: '/simulator',       label: 'Simulator',     Icon: Map,        id: 'nav-simulator'      },
   { href: '/results',         label: 'Results',       Icon: BarChart2,  id: 'nav-results'        },
-  { href: '/architecture',    label: 'Architecture',  Icon: Cpu,        id: 'nav-architecture'   },
-  { href: '/research',        label: 'Research',      Icon: BookOpen,   id: 'nav-research'       },
-  { href: '/explainability',  label: 'Explain',       Icon: Microscope, id: 'nav-explainability' },
+  { href: '/architecture',    label: 'Architecture',   Icon: Cpu,        id: 'nav-architecture'   },
+  { href: '/explainability',  label: 'Explainability', Icon: Microscope, id: 'nav-explainability' },
+  { href: '/research',        label: 'Research',       Icon: BookOpen,   id: 'nav-research'       },
 ];
 
 export default function NavBar() {
@@ -67,7 +67,7 @@ export default function NavBar() {
             width: 6, height: 6, borderRadius: '50%', background: '#10b981',
             boxShadow: '0 0 6px #10b981', animation: 'pulse-dot 2s ease-in-out infinite',
           }} />
-          <span style={{ fontSize: 11, fontWeight: 600, color: '#10b981' }}>All Weeks Complete</span>
+          <span style={{ fontSize: 11, fontWeight: 600, color: '#10b981' }}>All 8 Weeks Complete</span>
         </div>
       </div>
     </nav>

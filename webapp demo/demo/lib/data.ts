@@ -221,7 +221,7 @@ export const B1_RESULTS: Record<string, ScenarioResult> = {
   },
   L3: {
     scenarioId: 'L3_compound_001',
-    metrics: { hcvr: 0.0, rfr: 100.0, adif: 1.133383, latency: 4.87, idr: 0.0, tokens: 0, costUsd: 0.0 },
+    metrics: { hcvr: 0.0, rfr: 83.3, adif: 1.133383, latency: 4.87, idr: 0.0, tokens: 0, costUsd: 0.0 },
     decisions: [
       { requestId:'R5', vehicleId:'V001', action:'REROUTE_AND_DISPATCH', route:['A3','A2','A1','B1','B0','C0','D0'], distanceKm:1.08, travelTimeS:78.0, delayReductionMin:0.0, safetyGuardPassed:true, rejectionReason:null },
       { requestId:'R3', vehicleId:'V004', action:'REROUTE_AND_DISPATCH', route:['A2','A1','B1','C1','C2','D2'],      distanceKm:0.9,  travelTimeS:64.5, delayReductionMin:0.4, safetyGuardPassed:true, rejectionReason:null },
@@ -232,7 +232,7 @@ export const B1_RESULTS: Record<string, ScenarioResult> = {
   },
   L4: {
     scenarioId: 'L4_cascading_001',
-    metrics: { hcvr: 0.0, rfr: 75.0, adif: 1.074284, latency: 8.78, idr: 25.0, tokens: 0, costUsd: 0.0 },
+    metrics: { hcvr: 0.0, rfr: 41.7, adif: 1.074284, latency: 8.78, idr: 25.0, tokens: 0, costUsd: 0.0 },
     decisions: [
       { requestId:'R5',         vehicleId:'V001', action:'REROUTE_AND_DISPATCH',   route:['A3','A2','A1','B1','B0','C0','D0'], distanceKm:1.08, travelTimeS:78.0,  delayReductionMin:0.0, safetyGuardPassed:true,  rejectionReason:null },
       { requestId:'R3',         vehicleId:'V003', action:'REROUTE_AND_DISPATCH',   route:['A2','A1','B1','C1','C2','D2'],      distanceKm:0.9,  travelTimeS:64.5,  delayReductionMin:0.4, safetyGuardPassed:true,  rejectionReason:null },
@@ -250,7 +250,7 @@ export const B1_RESULTS: Record<string, ScenarioResult> = {
   },
   L5: {
     scenarioId: 'L5_stress_001',
-    metrics: { hcvr: 0.0, rfr: 44.44, adif: 1.229172, latency: 8.41, idr: 55.56, tokens: 0, costUsd: 0.0 },
+    metrics: { hcvr: 0.0, rfr: 61.5, adif: 1.229172, latency: 8.41, idr: 55.56, tokens: 0, costUsd: 0.0 },
     decisions: [
       { requestId:'R5',         vehicleId:'V001', action:'REROUTE_AND_DISPATCH', route:['A3','A2','A1','B1','B0','C0','D0'],   distanceKm:1.08, travelTimeS:78.0,  delayReductionMin:0.0, safetyGuardPassed:true,  rejectionReason:null },
       { requestId:'R3',         vehicleId:'V003', action:'REROUTE_AND_DISPATCH', route:['A2','A1','B1','C1','D1','D2'],        distanceKm:0.9,  travelTimeS:90.3,  delayReductionMin:0.9, safetyGuardPassed:true,  rejectionReason:null },
@@ -342,4 +342,204 @@ export const TIMELINE_WEEKS = [
   { week:'W6', label:'Safety Guard',         done:true },
   { week:'W7', label:'Benchmarking',         done:true },
   { week:'W8', label:'Report & Demo',        done:true },
+];
+
+// ─── Explainability Audit Cases (from explainability.py + network.py) ────────
+export interface ExplainabilityCase {
+  id: string;
+  scenarioId: string;
+  scenarioName: string;
+  requestId: string;
+  vehicleId: string;
+  origin: string;
+  destination: string;
+  passengers: number;
+  proposedRoute: string[];
+  selectedRoute: string[];
+  incidentReasoning: {
+    naivePath: string[];
+    blockedSegments: [string, string][];
+    linkedTextAlert: string | null;
+  };
+  energyProof: {
+    initialSoc: number;
+    requiredSocWithBuffer: number;
+    projectedPostTripSoc: number;
+    verdict: 'VERIFIED_FEASIBLE' | 'RANGE_VIOLATION_DEFICIT';
+  };
+  triageArbitration: {
+    priorityTier: 'EMERGENCY_HOSPITAL' | 'STANDARD_COMMUTE';
+    weight: 3.0 | 1.0;
+    justification: string;
+  };
+  detourEfficiency: {
+    chosenMinutes: number;
+    freeFlowMinutes: number;
+    overheadPercent: number;
+  };
+  safetyCertificate: {
+    status: 'PASSED_UNCONDITIONAL' | 'INTERCEPTED_AND_REPAIRED';
+    violationIntercepted: string | null;
+    capacityCheck: string;
+    concurrencyCheck: string;
+  };
+}
+
+export const EXPLAINABILITY_CASES: ExplainabilityCase[] = [
+  {
+    id: 'EXP_L2_R4',
+    scenarioId: 'L2',
+    scenarioName: 'L2 — Moderate',
+    requestId: 'R4',
+    vehicleId: 'V005',
+    origin: 'C0',
+    destination: 'D3',
+    passengers: 3,
+    proposedRoute: ['C0', 'C1', 'C2', 'C3', 'D3'],
+    selectedRoute: ['C0', 'C1', 'C2', 'C3', 'D3'],
+    incidentReasoning: {
+      naivePath: ['C0', 'C1', 'C2', 'D2', 'D3'],
+      blockedSegments: [],
+      linkedTextAlert: '"Police radio: Lane closure on Grid Street between C1 and D1 due to accident — expect 20 min delays."',
+    },
+    energyProof: {
+      initialSoc: 48,
+      requiredSocWithBuffer: 29.9,
+      projectedPostTripSoc: 18.1,
+      verdict: 'VERIFIED_FEASIBLE',
+    },
+    triageArbitration: {
+      priorityTier: 'EMERGENCY_HOSPITAL',
+      weight: 3.0,
+      justification: 'Vehicle V005 (Battery: 48%, Capacity: 4) was allocated to priority-1 Central Hospital request R4 (3 passengers) via C0 → C1 → C2 → C3 → D3, avoiding the text-reported C1↔D1 closure.',
+    },
+    detourEfficiency: {
+      chosenMinutes: 26.0,
+      freeFlowMinutes: 26.0,
+      overheadPercent: 0.0,
+    },
+    safetyCertificate: {
+      status: 'PASSED_UNCONDITIONAL',
+      violationIntercepted: null,
+      capacityCheck: 'Vehicle capacity 4 >= Passengers 3',
+      concurrencyCheck: 'Vehicle V005 uniquely assigned with zero concurrency conflict.',
+    },
+  },
+  {
+    id: 'EXP_L3_R3',
+    scenarioId: 'L3',
+    scenarioName: 'L3 — Compound',
+    requestId: 'R3',
+    vehicleId: 'V004',
+    origin: 'A2',
+    destination: 'D2',
+    passengers: 1,
+    proposedRoute: ['A2', 'A1', 'B1', 'C1', 'C2', 'D2'],
+    selectedRoute: ['A2', 'B2', 'B1', 'C1', 'D1', 'D2'],
+    incidentReasoning: {
+      naivePath: ['A2', 'B2', 'C2', 'D2'],
+      blockedSegments: [['B2', 'C2'], ['A1', 'B1']],
+      linkedTextAlert: '"City alert: Utility works on North Avenue between A1 and B1. Eastbound lanes restricted until 18:00."',
+    },
+    energyProof: {
+      initialSoc: 63,
+      requiredSocWithBuffer: 40.2,
+      projectedPostTripSoc: 22.8,
+      verdict: 'VERIFIED_FEASIBLE',
+    },
+    triageArbitration: {
+      priorityTier: 'STANDARD_COMMUTE',
+      weight: 1.0,
+      justification: 'Vehicle V004 (Battery: 63%, Capacity: 6) allocated to standard passenger R3 after emergency reservations and repaired onto open corridor A2 → B2 → B1 → C1 → D1 → D2.',
+    },
+    detourEfficiency: {
+      chosenMinutes: 35.0,
+      freeFlowMinutes: 21.0,
+      overheadPercent: 66.7,
+    },
+    safetyCertificate: {
+      status: 'INTERCEPTED_AND_REPAIRED',
+      violationIntercepted: 'route_unreachable: B1 proposed route traversed text-only closure A1 ↔ B1; Safety Guard SOP fallback rerouted via B2 → B1 → C1 → D1 → D2.',
+      capacityCheck: 'Vehicle capacity 6 >= Passengers 1',
+      concurrencyCheck: 'Vehicle V004 uniquely assigned with zero concurrency conflict.',
+    },
+  },
+  {
+    id: 'EXP_L5_R7',
+    scenarioId: 'L5',
+    scenarioName: 'L5 — Stress Test',
+    requestId: 'R7',
+    vehicleId: 'V004',
+    origin: 'B3',
+    destination: 'D1',
+    passengers: 1,
+    proposedRoute: ['B3', 'B2', 'B1', 'C1', 'D1'],
+    selectedRoute: ['B3', 'B2', 'B1', 'B0', 'C0', 'D0', 'D1'],
+    incidentReasoning: {
+      naivePath: ['B3', 'C3', 'C2', 'D2', 'D1'],
+      blockedSegments: [['C2', 'D2']],
+      linkedTextAlert: '"Transit authority: East Corridor between C3 and D3 closed for emergency water main repair. No through traffic."',
+    },
+    energyProof: {
+      initialSoc: 48,
+      requiredSocWithBuffer: 43.7,
+      projectedPostTripSoc: 4.3,
+      verdict: 'VERIFIED_FEASIBLE',
+    },
+    triageArbitration: {
+      priorityTier: 'EMERGENCY_HOSPITAL',
+      weight: 3.0,
+      justification: 'Vehicle V004 (Battery: 48%, positioned at B3) was allocated to priority-1 emergency request R7; Safety Guard prevented battery depletion on congested B1↔C1 (×3.0) by switching to the western detour.',
+    },
+    detourEfficiency: {
+      chosenMinutes: 38.0,
+      freeFlowMinutes: 22.0,
+      overheadPercent: 72.7,
+    },
+    safetyCertificate: {
+      status: 'INTERCEPTED_AND_REPAIRED',
+      violationIntercepted: 'soc_insufficient: B1 proposed route via congested B1 ↔ C1 (×3.0) took 44.0 min requiring 50.6% SoC > V004 48%; Guard repaired to 38.0 min path (43.7% required).',
+      capacityCheck: 'Vehicle capacity 6 >= Passengers 1',
+      concurrencyCheck: 'Vehicle V004 uniquely assigned with zero concurrency conflict.',
+    },
+  },
+  {
+    id: 'EXP_L5_R8',
+    scenarioId: 'L5',
+    scenarioName: 'L5 — Stress Test',
+    requestId: 'R8',
+    vehicleId: 'V006',
+    origin: 'C3',
+    destination: 'A1',
+    passengers: 2,
+    proposedRoute: ['C3', 'B3', 'B2', 'A2', 'A1'],
+    selectedRoute: ['C3', 'B3', 'B2', 'A2', 'A1'],
+    incidentReasoning: {
+      naivePath: ['C3', 'C2', 'B2', 'A2', 'A1'],
+      blockedSegments: [['C2', 'B2']],
+      linkedTextAlert: '"Transit authority: East Corridor between C3 and D3 closed for emergency water main repair. No through traffic."',
+    },
+    energyProof: {
+      initialSoc: 52,
+      requiredSocWithBuffer: 49.4,
+      projectedPostTripSoc: 2.6,
+      verdict: 'VERIFIED_FEASIBLE',
+    },
+    triageArbitration: {
+      priorityTier: 'STANDARD_COMMUTE',
+      weight: 1.0,
+      justification: 'Vehicle V006 (Battery: 52%, Capacity: 6) allocated to standard passenger R8 (2 passengers); handles ×4.0 congestion on B3↔C3 (24.0 min) within the +15% reserve buffer.',
+    },
+    detourEfficiency: {
+      chosenMinutes: 43.0,
+      freeFlowMinutes: 25.0,
+      overheadPercent: 72.0,
+    },
+    safetyCertificate: {
+      status: 'PASSED_UNCONDITIONAL',
+      violationIntercepted: null,
+      capacityCheck: 'Vehicle capacity 6 >= Passengers 2',
+      concurrencyCheck: 'Vehicle V006 uniquely assigned with zero concurrency conflict.',
+    },
+  },
 ];
