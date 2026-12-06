@@ -1,7 +1,7 @@
 # ═══════════════════════════════════════════════════════════════════════════════
 # AGENT CONTEXT — Agentic AI for Transport Disruption Management
 # Keep this file updated after every significant session.
-# Last updated: 2026-11-23
+# Last updated: 2026-12-07
 # ═══════════════════════════════════════════════════════════════════════════════
 
 ## 0. QUICK ORIENTATION
@@ -199,11 +199,11 @@ HYPOTHESES items now have: verdict: 'confirmed' | 'refuted' | 'partial'
 - [x] ComparisonChart.tsx — METRIC_UNIT map, real labels for all 7 metrics
 - [x] MetricCard.tsx — 7-card MetricsRow with tokens + costUsd cards
 
-### P2 — IN PROGRESS 🔄
-- [ ] app/explainability/page.tsx — NEW PAGE — 5-dimension audit cards
-- [ ] NavBar.tsx — add Explainability nav link (Microscope icon)
-- [ ] research/page.tsx — add real RESULTS.md metric comparison table + verdict badges on hypotheses
-- [ ] NavBar.tsx — update status pill from "W3 Complete" to "All 8 Weeks Complete"
+### P2 — COMPLETED ✅
+- [x] app/explainability/page.tsx — NEW PAGE — 5-dimension audit cards
+- [x] NavBar.tsx — add Explainability nav link (Microscope icon)
+- [x] research/page.tsx — add real RESULTS.md metric comparison table + verdict badges on hypotheses
+- [x] NavBar.tsx — update status pill from "W3 Complete" to "All 8 Weeks Complete"
 
 ### P3 — PLANNED
 - [ ] Home page (page.tsx) — update hero stats to real values

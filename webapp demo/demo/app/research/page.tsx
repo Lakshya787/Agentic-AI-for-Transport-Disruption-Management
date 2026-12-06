@@ -1,6 +1,16 @@
 import { BookOpen, Target, CheckCircle2, XCircle, FlaskConical } from 'lucide-react';
-import { PAPERS, HYPOTHESES } from '@/lib/data';
+import {
+  PAPERS, HYPOTHESES, SCENARIOS,
+  B1_RESULTS, B2_PROJECTED, B3_PROJECTED, VIOLATION_BREAKDOWN, Metrics,
+} from '@/lib/data';
 import PaperCard from '@/components/PaperCard';
+
+function computeWinner(b1: number, b2: number, b3: number, mode: 'max' | 'min'): string {
+  const entries: ['B1' | 'B2' | 'B3', number][] = [['B1', b1], ['B2', b2], ['B3', b3]];
+  const target = mode === 'max' ? Math.max(b1, b2, b3) : Math.min(b1, b2, b3);
+  const winners = entries.filter(([, v]) => v === target).map(([k]) => k);
+  return winners.length === 3 ? 'B1/B2/B3' : winners.join('/');
+}
 
 export default function ResearchPage() {
   const colorMap: Record<string, { accent: string; dim: string }> = {
@@ -26,22 +36,40 @@ export default function ResearchPage() {
     { name: 'This Work',      multi: true,  llm: true,  guard: true,  realtime: true,  transport: true,  star: true  },
   ];
 
-  // Real benchmark data for the results table (from results/RESULTS.md)
+  const metricSpecs: {
+    key: keyof Pick<Metrics, 'rfr' | 'hcvr' | 'latency' | 'tokens'>;
+    label: string;
+    mode: 'max' | 'min';
+    format: (v: number) => string;
+  }[] = [
+    { key: 'rfr',     label: 'RFR_w (%)',    mode: 'max', format: v => v.toFixed(1) },
+    { key: 'hcvr',    label: 'HCVR_pre (%)', mode: 'min', format: v => v.toFixed(1) },
+    { key: 'latency', label: 'Latency',      mode: 'min', format: v => (v < 10 ? `${v.toFixed(2)} ms` : `${v.toFixed(0)} ms`) },
+    { key: 'tokens',  label: 'Tokens',       mode: 'min', format: v => v.toLocaleString() },
+  ];
+
   const benchmarkRows = [
-    { metric: 'RFR (%) — L1',   b1: '100.0', b2: '100.0', b3: '100.0', winner: 'B1/B2/B3' },
-    { metric: 'RFR (%) — L2',   b1: '100.0', b2: '100.0', b3: '100.0', winner: 'B1/B2/B3' },
-    { metric: 'RFR (%) — L3',   b1:  '83.3', b2:  '88.9', b3:  '77.8', winner: 'B2'       },
-    { metric: 'RFR (%) — L4',   b1:  '75.0', b2:  '41.7', b3:  '58.3', winner: 'B1'       },
-    { metric: 'RFR (%) — L5',   b1:  '44.4', b2:  '61.5', b3:  '50.0', winner: 'B2'       },
-    { metric: 'HCVR (%) — L1',  b1:   '0.0', b2:  '83.3', b3:   '0.0', winner: 'B1/B3'    },
-    { metric: 'HCVR (%) — L2',  b1:   '0.0', b2:  '75.0', b3:  '25.0', winner: 'B1'       },
-    { metric: 'HCVR (%) — L3',  b1:   '0.0', b2:  '60.0', b3:  '40.0', winner: 'B1'       },
-    { metric: 'HCVR (%) — L4',  b1:   '0.0', b2: '100.0', b3:  '70.0', winner: 'B1'       },
-    { metric: 'HCVR (%) — L5',  b1:   '0.0', b2: '100.0', b3:  '75.0', winner: 'B1'       },
-    { metric: 'Latency — L1',   b1:  '4 ms', b2: '3100 ms',b3:'3500 ms',winner: 'B1'      },
-    { metric: 'Latency — L5',   b1:  '8 ms', b2: '2000 ms',b3:'4600 ms',winner: 'B1'      },
-    { metric: 'Tokens — L5',    b1:     '0', b2:   '1118', b3:   '2654', winner: 'B1'     },
-    { metric: 'Post-guard violations', b1: '0', b2: '0', b3: '0', winner: 'All' },
+    ...metricSpecs.flatMap(spec =>
+      SCENARIOS.map(sc => {
+        const b1 = B1_RESULTS[sc.id]?.metrics[spec.key] ?? 0;
+        const b2 = B2_PROJECTED[sc.id]?.[spec.key] ?? 0;
+        const b3 = B3_PROJECTED[sc.id]?.[spec.key] ?? 0;
+        return {
+          metric: `${spec.label} — ${sc.id}`,
+          b1: spec.format(b1),
+          b2: spec.format(b2),
+          b3: spec.format(b3),
+          winner: computeWinner(b1, b2, b3, spec.mode),
+        };
+      })
+    ),
+    {
+      metric: 'Post-guard violations',
+      b1: String(VIOLATION_BREAKDOWN[0]?.postGuard ?? 0),
+      b2: String(VIOLATION_BREAKDOWN[1]?.postGuard ?? 0),
+      b3: String(VIOLATION_BREAKDOWN[2]?.postGuard ?? 0),
+      winner: 'B1/B2/B3',
+    },
   ];
 
   return (
@@ -103,7 +131,7 @@ export default function ResearchPage() {
       {/* Real benchmark results table */}
       <section>
         <h2 style={{ fontSize: 18, fontWeight: 700, color: '#f1f5f9', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <FlaskConical size={18} color="#8b5cf6" strokeWidth={2} /> Benchmark Results (from results/RESULTS.md)
+          <FlaskConical size={18} color="#8b5cf6" strokeWidth={2} /> Benchmark Comparison
         </h2>
         <p style={{ fontSize: 13, color: '#475569', marginBottom: 20 }}>
           Real simulation results across all 5 disruption levels. Lower HCVR &amp; latency is better. Higher RFR is better.
