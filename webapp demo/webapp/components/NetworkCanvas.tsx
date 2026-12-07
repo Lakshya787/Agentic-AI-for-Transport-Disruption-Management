@@ -1,7 +1,7 @@
 'use client';
 import { useRef, useEffect } from 'react';
 import { Scenario, NODES, EDGES } from '@/lib/data';
-import { edgeKey, simulateControllerRoutes, SimController } from '@/lib/simEngine';
+import { edgeKey, simulateControllerRoutes, SimController, SimulatedControllerOutput } from '@/lib/simEngine';
 
 export type { SimController };
 
@@ -10,6 +10,7 @@ interface Props {
   playing: boolean;
   controller?: SimController;
   canvasSize?: number;
+  simOutput?: SimulatedControllerOutput;
 }
 
 const NODE_POS: Record<string, { x: number; y: number }> = {};
@@ -33,6 +34,7 @@ export default function NetworkCanvas({
   playing,
   controller = 'B3',
   canvasSize = 380,
+  simOutput: simOutputProp,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -61,7 +63,7 @@ export default function NetworkCanvas({
       }
     });
 
-    const simOutput = simulateControllerRoutes(scenario, controller);
+    const simOutput = simOutputProp ?? simulateControllerRoutes(scenario, controller);
     const routeColor =
       controller === 'B1' ? '#00d4ff' : controller === 'B2' ? '#f59e0b' : '#8b5cf6';
 
@@ -283,7 +285,7 @@ export default function NetworkCanvas({
 
     animId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(animId);
-  }, [scenario, playing, controller, canvasSize]);
+  }, [scenario, playing, controller, canvasSize, simOutputProp]);
 
   return (
     <canvas

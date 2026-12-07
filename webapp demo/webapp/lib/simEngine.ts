@@ -22,6 +22,17 @@ export interface SimulatedRequestOutput {
   guardStatus: 'PASSED' | 'INTERCEPTED_AND_REPAIRED' | 'UNSERVED';
 }
 
+export interface BackendTelemetry {
+  engine: string;
+  model: string;
+  latencyMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  error?: string | null;
+  perAgentMetrics?: Record<string, unknown>;
+}
+
 export interface SimulatedControllerOutput {
   controller: SimController;
   scenarioId: string;
@@ -39,6 +50,7 @@ export interface SimulatedControllerOutput {
     avgDetourFactor: number;
     avgTravelMinutes: number;
   };
+  telemetry?: BackendTelemetry;
 }
 
 const NODE_POS: Record<string, { x: number; y: number }> = {};

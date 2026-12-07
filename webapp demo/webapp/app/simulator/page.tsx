@@ -5,12 +5,19 @@ import {
   Play, Square, SkipForward, AlertTriangle, Zap, AlertCircle,
   Navigation, Users, Clock, Radio, CheckCircle2, ShieldCheck,
   Plus, Trash2, Download, Copy, Check, Sliders, FileJson,
+  Server, RefreshCw, Sparkles, Wifi, WifiOff,
 } from 'lucide-react';
 import {
   SCENARIOS, NODES, EDGES, Scenario, Disruption, TransportRequest,
   B1_RESULTS, B2_PROJECTED, B3_PROJECTED, Metrics,
 } from '@/lib/data';
 import { simulateControllerRoutes, SimController, SimulatedControllerOutput } from '@/lib/simEngine';
+import {
+  BackendHealth,
+  checkBackendHealth,
+  getDefaultBackendUrl,
+  runLiveBackendSimulation,
+} from '@/lib/apiClient';
 import FleetPanel from '@/components/FleetPanel';
 
 const NetworkCanvas = dynamic(() => import('@/components/NetworkCanvas'), { ssr: false });
@@ -129,13 +136,55 @@ export default function SimulatorPage() {
   const [showOutputJson, setShowOutputJson] = useState(false);
   const [copiedOutput, setCopiedOutput] = useState(false);
 
+  // Live Python + LangGraph backend connection state
+  const defaultBackend = useMemo(() => getDefaultBackendUrl(), []);
+  const [executionMode, setExecutionMode] = useState<'local' | 'live'>(() => (defaultBackend ? 'live' : 'local'));
+  const [backendUrl, setBackendUrl] = useState<string>(() => defaultBackend || 'http://127.0.0.1:8000');
+  const [apiKeyOverride, setApiKeyOverride] = useState<string>('');
+  const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(null);
+  const [healthChecking, setHealthChecking] = useState(false);
+  const [liveOutputs, setLiveOutputs] = useState<Partial<Record<SimController, SimulatedControllerOutput>> | null>(null);
+  const [liveLoading, setLiveLoading] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [lastWallMs, setLastWallMs] = useState<number | null>(null);
+
   const scenario: Scenario = isCustomMode ? customScenario : SCENARIOS[selectedPresetIdx];
 
   const resetPlayback = () => {
     setActiveCtrl(null);
     setAutoSequence(false);
     setCompleted({ B1: false, B2: false, B3: false });
+    setLiveOutputs(null);
+    setLiveError(null);
+    setLastWallMs(null);
   };
+
+  const refreshHealth = async (urlToCheck = backendUrl) => {
+    if (!urlToCheck.trim()) {
+      setBackendHealth(null);
+      return;
+    }
+    setHealthChecking(true);
+    try {
+      const h = await checkBackendHealth(urlToCheck);
+      setBackendHealth(h);
+      setLiveError(null);
+    } catch (e) {
+      setBackendHealth(null);
+      setLiveError(
+        `Backend unreachable (${e instanceof Error ? e.message : 'connection error'}). Using offline browser TS simulation as fallback.`,
+      );
+    } finally {
+      setHealthChecking(false);
+    }
+  };
+
+  useEffect(() => {
+    if (executionMode === 'live' && backendUrl.trim()) {
+      void refreshHealth(backendUrl);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [executionMode]);
 
   const selectPreset = (idx: number) => {
     setIsCustomMode(false);
@@ -176,13 +225,47 @@ export default function SimulatorPage() {
     return () => clearTimeout(timer);
   }, [autoSequence, activeCtrl]);
 
-  const toggleSingleController = (id: SimController) => {
+  const runLiveControllers = async (controllers: SimController[]) => {
+    setLiveLoading(true);
+    setLiveError(null);
+    try {
+      const res = await runLiveBackendSimulation(backendUrl, scenario, controllers, apiKeyOverride);
+      setLiveOutputs(prev => ({ ...(prev ?? {}), ...res.outputs }));
+      setLastWallMs(res.totalWallMs);
+      setCompleted(prev => {
+        const next = { ...prev };
+        controllers.forEach(c => {
+          if (res.outputs[c]) next[c] = true;
+        });
+        return next;
+      });
+      if (controllers.length === 1) {
+        setActiveCtrl(controllers[0]);
+      } else {
+        setActiveCtrl('B3');
+      }
+      return true;
+    } catch (e) {
+      setLiveError(
+        `Live backend call failed (${e instanceof Error ? e.message : 'unknown error'}). Showing offline browser TS fallback.`,
+      );
+      return false;
+    } finally {
+      setLiveLoading(false);
+    }
+  };
+
+  const toggleSingleController = async (id: SimController) => {
     setAutoSequence(false);
     if (activeCtrl === id) {
       setCompleted(prev => ({ ...prev, [id]: true }));
       setActiveCtrl(null);
     } else {
-      setActiveCtrl(id);
+      if (executionMode === 'live' && !liveOutputs?.[id]) {
+        await runLiveControllers([id]);
+      } else {
+        setActiveCtrl(id);
+      }
     }
   };
 
@@ -197,15 +280,22 @@ export default function SimulatorPage() {
     setActiveCtrl('B1');
   };
 
-  // Simulated route outputs for B1, B2, B3 (used both for Custom & Presets)
-  const simOutputs: Record<SimController, SimulatedControllerOutput> = useMemo(() => ({
+  // Offline TS fallback outputs + live backend outputs overlay
+  const localSimOutputs: Record<SimController, SimulatedControllerOutput> = useMemo(() => ({
     B1: simulateControllerRoutes(scenario, 'B1'),
     B2: simulateControllerRoutes(scenario, 'B2'),
     B3: simulateControllerRoutes(scenario, 'B3'),
   }), [scenario]);
 
+  const simOutputs: Record<SimController, SimulatedControllerOutput> = useMemo(() => ({
+    B1: executionMode === 'live' && liveOutputs?.B1 ? liveOutputs.B1 : localSimOutputs.B1,
+    B2: executionMode === 'live' && liveOutputs?.B2 ? liveOutputs.B2 : localSimOutputs.B2,
+    B3: executionMode === 'live' && liveOutputs?.B3 ? liveOutputs.B3 : localSimOutputs.B3,
+  }), [executionMode, liveOutputs, localSimOutputs]);
+
   const getBenchmarkMetrics = (id: SimController): Metrics | undefined => {
     if (isCustomMode) return undefined;
+    if (executionMode === 'live' && liveOutputs?.[id]) return undefined;
     if (id === 'B1') return B1_RESULTS[scenario.id]?.metrics;
     if (id === 'B2') return B2_PROJECTED[scenario.id];
     return B3_PROJECTED[scenario.id];
@@ -431,6 +521,143 @@ export default function SimulatorPage() {
         </div>
       </div>
 
+      {/* ── Live Python + LangGraph Backend Bridge ───────────────────────────── */}
+      <div className="glass-static" style={{
+        padding: '14px 18px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 12,
+        borderLeft: executionMode === 'live' ? '3px solid #8b5cf6' : '3px solid #00d4ff',
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <Server size={16} color={executionMode === 'live' ? '#8b5cf6' : '#00d4ff'} />
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 700, color: '#f1f5f9', display: 'flex', alignItems: 'center', gap: 8 }}>
+                Execution Engine
+                <span style={{
+                  fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 999,
+                  background: executionMode === 'live'
+                    ? (backendHealth ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.16)')
+                    : 'rgba(0,212,255,0.14)',
+                  color: executionMode === 'live'
+                    ? (backendHealth ? '#10b981' : '#f59e0b')
+                    : '#00d4ff',
+                  display: 'inline-flex', alignItems: 'center', gap: 4,
+                }}>
+                  {executionMode === 'live' ? (
+                    backendHealth
+                      ? <><Wifi size={10} /> Connected ({backendHealth.hasServerKey ? 'Server Key Active' : 'Needs UI Key'})</>
+                      : <><WifiOff size={10} /> Offline / Fallback Ready</>
+                  ) : (
+                    'Instant Browser TS'
+                  )}
+                </span>
+              </div>
+              <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                {executionMode === 'live'
+                  ? 'Calls FastAPI -> LangGraph B3 + LangChain B2 + Rule-Based B1 + Safety Guard (auto-falls back to TS if offline).'
+                  : 'Runs deterministic TypeScript simulation locally in your browser with zero latency or API cost.'}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', padding: 3, borderRadius: 9, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)' }}>
+              <button
+                onClick={() => setExecutionMode('local')}
+                style={{
+                  padding: '6px 11px', borderRadius: 7, border: 'none', cursor: 'pointer',
+                  fontSize: 11, fontWeight: 700, fontFamily: 'Inter,sans-serif',
+                  background: executionMode === 'local' ? 'rgba(0,212,255,0.18)' : 'transparent',
+                  color: executionMode === 'local' ? '#00d4ff' : '#64748b',
+                }}
+              >
+                Browser TS (Offline)
+              </button>
+              <button
+                onClick={() => setExecutionMode('live')}
+                style={{
+                  padding: '6px 11px', borderRadius: 7, border: 'none', cursor: 'pointer',
+                  fontSize: 11, fontWeight: 700, fontFamily: 'Inter,sans-serif',
+                  background: executionMode === 'live' ? 'rgba(139,92,246,0.22)' : 'transparent',
+                  color: executionMode === 'live' ? '#a78bfa' : '#64748b',
+                }}
+              >
+                Live Python + LangGraph
+              </button>
+            </div>
+
+            {executionMode === 'live' && (
+              <button
+                disabled={liveLoading}
+                onClick={() => void runLiveControllers(['B1', 'B2', 'B3'])}
+                style={{
+                  padding: '7px 14px', borderRadius: 9, border: 'none',
+                  cursor: liveLoading ? 'wait' : 'pointer',
+                  background: 'linear-gradient(135deg, #8b5cf6, #00d4ff)',
+                  color: '#020817', fontWeight: 700, fontSize: 11, fontFamily: 'Inter,sans-serif',
+                  display: 'flex', alignItems: 'center', gap: 6, opacity: liveLoading ? 0.7 : 1,
+                }}
+              >
+                <Sparkles size={12} />
+                {liveLoading ? 'Running Gemini + LangGraph...' : 'Run All Live (B1 + B2 + B3)'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {executionMode === 'live' && (
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+            <input
+              type="text"
+              value={backendUrl}
+              onChange={e => setBackendUrl(e.target.value)}
+              placeholder="Backend URL (e.g. https://your-api.onrender.com or http://127.0.0.1:8000)"
+              style={{
+                flex: '2 1 260px', padding: '7px 10px', borderRadius: 8, fontSize: 11, fontFamily: 'monospace',
+                background: '#0f172a', color: '#e2e8f0', border: '1px solid rgba(255,255,255,0.12)',
+              }}
+            />
+            <input
+              type="password"
+              value={apiKeyOverride}
+              onChange={e => setApiKeyOverride(e.target.value)}
+              placeholder="Optional Gemini Key override (uses Render server key if empty)"
+              style={{
+                flex: '1 1 220px', padding: '7px 10px', borderRadius: 8, fontSize: 11,
+                background: '#0f172a', color: '#e2e8f0', border: '1px solid rgba(255,255,255,0.12)',
+              }}
+            />
+            <button
+              disabled={healthChecking}
+              onClick={() => void refreshHealth(backendUrl)}
+              style={{
+                padding: '7px 12px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.12)',
+                background: 'rgba(255,255,255,0.04)', color: '#cbd5e1', fontSize: 11, fontWeight: 600,
+                cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 5,
+              }}
+            >
+              <RefreshCw size={11} /> {healthChecking ? 'Checking...' : 'Check Backend'}
+            </button>
+            {lastWallMs !== null && (
+              <span style={{ fontSize: 11, color: '#10b981', fontFamily: 'monospace' }}>
+                Live API wall time: {(lastWallMs / 1000).toFixed(2)}s
+              </span>
+            )}
+          </div>
+        )}
+
+        {executionMode === 'live' && liveError && (
+          <div style={{
+            padding: '8px 12px', borderRadius: 8, fontSize: 11, color: '#f59e0b',
+            background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.28)',
+          }}>
+            {liveError}
+          </div>
+        )}
+      </div>
+
       {/* ── Custom Case Input Builder ───────────────────────────────────────── */}
       {isCustomMode && (
         <div className="glass-static" style={{ padding: '20px 22px', borderLeft: '3px solid #10b981', display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -647,8 +874,11 @@ export default function SimulatorPage() {
         {CONTROLLERS.map(ctrl => {
           const isRunning = activeCtrl === ctrl.id;
           const isDone = completed[ctrl.id];
+          const isLiveResult = executionMode === 'live' && Boolean(liveOutputs?.[ctrl.id]);
           const bench = getBenchmarkMetrics(ctrl.id);
-          const simSum = simOutputs[ctrl.id].summary;
+          const simOutput = simOutputs[ctrl.id];
+          const simSum = simOutput.summary;
+          const liveTel = simOutput.telemetry;
           const displayRfr = bench ? bench.rfr : simSum.rfrWeightedPercent;
           const displayHcvr = bench ? bench.hcvr : simSum.hcvrPrePercent;
           const hasClosedViolation = simSum.preGuardViolations > 0;
@@ -702,7 +932,7 @@ export default function SimulatorPage() {
                 display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10,
               }}>
                 <span style={{ color: isRunning ? ctrl.color : isDone ? '#10b981' : '#64748b', fontWeight: 700 }}>
-                  {isRunning ? `● Running ${ctrl.id} on ${scenario.id}...` : isDone ? `✓ ${ctrl.id} Complete` : 'Idle — ready to run'}
+                  {isLiveResult ? '⚡ Live Backend' : isRunning ? `● Running ${ctrl.id} on ${scenario.id}...` : isDone ? `✓ ${ctrl.id} Complete` : 'Idle — ready to run'}
                 </span>
                 <span style={{ color: '#94a3b8', fontFamily: 'monospace' }}>
                   RFR_w: <strong>{displayRfr.toFixed(1)}%</strong> · HCVR_pre: <strong>{displayHcvr.toFixed(1)}%</strong>
@@ -711,7 +941,7 @@ export default function SimulatorPage() {
 
               {/* Road Grid Canvas */}
               <div style={{ background: 'rgba(0,0,0,0.35)', padding: 10 }}>
-                <NetworkCanvas scenario={scenario} playing={isRunning} controller={ctrl.id} canvasSize={360} />
+                <NetworkCanvas scenario={scenario} playing={isRunning} controller={ctrl.id} canvasSize={360} simOutput={simOutput} />
               </div>
 
               {/* Controller-specific insight footer */}
@@ -719,7 +949,14 @@ export default function SimulatorPage() {
                 {hasClosedViolation ? (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#f43f5e' }}>
                     <AlertTriangle size={12} strokeWidth={2.2} style={{ flexShrink: 0 }} />
-                    <span>{simSum.preGuardViolations} trip(s) route onto closed road (red dashed).</span>
+                    <span>{simSum.preGuardViolations} trip(s) flagged by Safety Guard (repaired safely).</span>
+                  </div>
+                ) : liveTel ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#a78bfa' }}>
+                    <Sparkles size={12} strokeWidth={2.2} style={{ flexShrink: 0 }} />
+                    <span>
+                      {liveTel.latencyMs} ms · {liveTel.inputTokens + liveTel.outputTokens} tok · ${liveTel.costUsd.toFixed(6)}
+                    </span>
                   </div>
                 ) : ctrl.id === 'B3' ? (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#10b981' }}>
